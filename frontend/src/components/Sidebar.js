@@ -2,6 +2,7 @@ const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen }) => {
   const menuItems = [
     { id: 'dashboard', icon: '📊', label: 'Dashboard' },
     { id: 'tickets', icon: '🎫', label: 'Tickets' },
+    { id: 'assets', icon: '💻', label: 'TR Varday Systems' },
     { id: 'reports', icon: '📈', label: 'Reports' },
     { id: 'settings', icon: '⚙️', label: 'Settings' }
   ];

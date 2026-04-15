@@ -3,6 +3,7 @@ import Sidebar from './Sidebar';
 import Header from './Header';
 import DashboardContent from './DashboardContent';
 import TicketsContent from './TicketsContent';
+import AssetManagementContent from './AssetManagementContent';
 import ReportsContent from './ReportsContent';
 import SettingsContent from './SettingsContent';
 
@@ -14,6 +15,7 @@ const Dashboard = ({ user, onLogout }) => {
     switch(activeTab) {
       case 'dashboard': return 'Dashboard';
       case 'tickets': return 'Tickets';
+      case 'assets': return 'TR Varday Systems';
       case 'reports': return 'Reports';
       case 'settings': return 'Settings';
       default: return 'Dashboard';
@@ -24,6 +26,7 @@ const Dashboard = ({ user, onLogout }) => {
     switch(activeTab) {
       case 'dashboard': return <DashboardContent />;
       case 'tickets': return <TicketsContent />;
+      case 'assets': return <AssetManagementContent />;
       case 'reports': return <ReportsContent />;
       case 'settings': return <SettingsContent />;
       default: return <DashboardContent />;
