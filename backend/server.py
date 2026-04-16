@@ -150,16 +150,19 @@ async def login(req: LoginRequest, request: Request):
     attempt = await db.login_attempts.find_one({"identifier": identifier})
     if attempt and attempt.get("count", 0) >= 5:
         lockout_until = attempt.get("locked_until")
-        if lockout_until and datetime.now(timezone.utc) < lockout_until:
-            raise HTTPException(status_code=429, detail="Account locked. Try again in 15 minutes.")
-        else:
-            await db.login_attempts.delete_one({"identifier": identifier})
+        if lockout_until:
+            if isinstance(lockout_until, str):
+                lockout_until = datetime.fromisoformat(lockout_until)
+            if datetime.now(timezone.utc) < lockout_until:
+                raise HTTPException(status_code=429, detail="Account locked. Try again in 15 minutes.")
+            else:
+                await db.login_attempts.delete_one({"identifier": identifier})
 
     user = await db.users.find_one({"email": email})
     if not user or not verify_password(req.password, user["password_hash"]):
         await db.login_attempts.update_one(
             {"identifier": identifier},
-            {"$inc": {"count": 1}, "$set": {"locked_until": datetime.now(timezone.utc) + timedelta(minutes=15)}},
+            {"$inc": {"count": 1}, "$set": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()}},
             upsert=True
         )
         raise HTTPException(status_code=401, detail="Invalid email or password")
@@ -171,17 +174,27 @@ async def login(req: LoginRequest, request: Request):
     set_auth_cookies(response, access_token, refresh_token)
     return response
 
-@api_router.post("/auth/register")
+@api_router.post("/auth/register", status_code=201)
 async def register(req: RegisterRequest, request: Request):
-    # Only admins can create manager/admin accounts
     role = req.role.lower() if req.role else "employee"
+    is_admin_creating = False
     if role in ("admin", "manager"):
         try:
             current_user = await get_current_user(request)
             if current_user["role"] != "admin":
                 raise HTTPException(status_code=403, detail="Only admins can create admin/manager accounts")
+            is_admin_creating = True
+        except HTTPException as e:
+            if e.status_code == 401:
+                raise HTTPException(status_code=403, detail="Only admins can create admin/manager accounts")
+            raise
+    else:
+        try:
+            current_user = await get_current_user(request)
+            if current_user["role"] == "admin":
+                is_admin_creating = True
         except HTTPException:
-            raise HTTPException(status_code=403, detail="Only admins can create admin/manager accounts")
+            pass
 
     email = req.email.strip().lower()
     existing = await db.users.find_one({"email": email})
@@ -198,10 +211,12 @@ async def register(req: RegisterRequest, request: Request):
     }
     result = await db.users.insert_one(user_doc)
     user_doc["_id"] = result.inserted_id
-    access_token = create_access_token(str(user_doc["_id"]), email, role)
-    refresh_token = create_refresh_token(str(user_doc["_id"]))
-    response = JSONResponse(content=serialize_user(user_doc))
-    set_auth_cookies(response, access_token, refresh_token)
+    response = JSONResponse(content=serialize_user(user_doc), status_code=201)
+    # Don't set cookies when admin is creating a user (would break admin session)
+    if not is_admin_creating:
+        access_token = create_access_token(str(user_doc["_id"]), email, role)
+        refresh_token = create_refresh_token(str(user_doc["_id"]))
+        set_auth_cookies(response, access_token, refresh_token)
     return response
 
 @api_router.post("/auth/logout")
@@ -269,7 +284,7 @@ async def get_tickets(user: dict = Depends(get_current_user)):
         tickets = await db.tickets.find({}, {"_id": 0}).to_list(1000)
     return tickets
 
-@api_router.post("/tickets")
+@api_router.post("/tickets", status_code=201)
 async def create_ticket(req: TicketCreate, user: dict = Depends(get_current_user)):
     count = await db.tickets.count_documents({})
     ticket = {
@@ -306,7 +321,7 @@ async def get_assets(user: dict = Depends(get_current_user)):
     assets = await db.assets.find({}, {"_id": 0}).to_list(1000)
     return assets
 
-@api_router.post("/assets")
+@api_router.post("/assets", status_code=201)
 async def create_asset(req: AssetCreate, user: dict = Depends(require_roles("admin"))):
     count = await db.assets.count_documents({})
     asset = {
