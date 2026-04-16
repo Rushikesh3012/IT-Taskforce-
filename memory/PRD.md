@@ -1,29 +1,31 @@
-# IT TaskForce - PRD
+# IT TaskForce - PRD (Updated April 16, 2026)
 
 ## Architecture
-- Backend: FastAPI + MongoDB + Resend (email) + WebSocket
+- Backend: FastAPI + MongoDB + Resend + WebSocket
 - Frontend: React 19 + Tailwind CSS + Chart.js + WebSocket
-- Auth: JWT (httpOnly cookies) + bcrypt + password reset
-- Theme: Dark (#0a0a0f) with IT Support 3D login
+- Auth: JWT httpOnly cookies + bcrypt + RBAC
 
-## Implemented (April 16, 2026)
-1. Dark theme UI with colorful gradient accents
-2. IT Support themed 3D login (shield+gear logo, server rack, monitor, WiFi, ticket SVGs)
-3. JWT auth with RBAC (Admin/Manager/Employee)
-4. Audit logging for all admin actions (role changes, user deletes, ticket updates, comments)
-5. TR Varday Systems removed from Manager sidebar (admin-only)
-6. Manager sees only team members' tickets (managed_by field)
-7. Comment section on tickets (admin/manager can add comments when closing/updating)
-8. Ticket detail modal with status update + comments thread
-9. Notification bell fixed - opens/closes properly, shows real-time WebSocket notifications
-10. Reports & Analytics with CSV export
-11. Settings page (admin only)
-12. Password reset flow
-13. Email notifications via Resend (to rushikeshpawar.it.pune@gmail.com)
-14. Real-time WebSocket notifications
-15. Asset CSV export
+## All Features Implemented
+1. Dark theme with IT Support 3D login
+2. JWT auth: Admin / Manager / Employee RBAC
+3. Audit logging (admin actions)
+4. TR Varday Systems (admin-only)
+5. Manager team filtering (managed_by)
+6. **Employee-to-Manager assignment via User Management dropdown**
+7. **Team Assignments overview cards in User Management**
+8. **Manager dashboard: Team Member Performance (per-member bar chart + member list with badges)**
+9. **Admin dashboard: Team Overview (per-manager team chart + manager team cards)**
+10. Ticket comments section
+11. Notification bell (WebSocket real-time)
+12. Reports & Analytics + CSV export
+13. Asset CSV export
+14. Settings page
+15. Password reset flow
+16. Email notifications via Resend
 
 ## Credentials
-- Admin: admin@company.com / admin123
-- Manager: manager@company.com / manager123
-- Employee: employee@company.com / employee123
+| Role | Email | Password |
+|------|-------|----------|
+| Admin | admin@company.com | admin123 |
+| Manager | manager@company.com | manager123 |
+| Employee | employee@company.com | employee123 |

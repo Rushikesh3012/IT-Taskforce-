@@ -541,12 +541,57 @@ async def export_assets(user: dict = Depends(require_roles("admin", "manager")))
 # --- Dashboard Stats ---
 @api_router.get("/stats")
 async def get_stats(user: dict = Depends(get_current_user)):
-    query = {"created_by": user["_id"]} if user["role"] == "employee" else {}
+    if user["role"] == "employee":
+        query = {"created_by": user["_id"]}
+    elif user["role"] == "manager":
+        team = await db.users.find({"managed_by": user["_id"]}, {"_id": 0, "name": 1}).to_list(1000)
+        team_names = [user["name"]] + [m.get("name", "") for m in team]
+        query = {"$or": [{"created_by": user["_id"]}, {"created_by_name": {"$in": team_names}}, {"created_by": "system"}]}
+    else:
+        query = {}
     total = await db.tickets.count_documents(query)
     open_c = await db.tickets.count_documents({**query, "status": "open"})
     closed = await db.tickets.count_documents({**query, "status": "closed"})
     pending = await db.tickets.count_documents({**query, "status": "pending"})
     return {"total": total, "open": open_c, "closed": closed, "pending": pending}
+
+@api_router.get("/stats/team")
+async def get_team_stats(user: dict = Depends(get_current_user)):
+    """Get per-member breakdown for managers, or per-manager breakdown for admins."""
+    if user["role"] == "employee":
+        raise HTTPException(status_code=403, detail="Not allowed")
+    
+    if user["role"] == "manager":
+        team = await db.users.find({"managed_by": user["_id"]}, {"password_hash": 0}).to_list(1000)
+        members = []
+        for m in team:
+            name = m.get("name", "")
+            total = await db.tickets.count_documents({"created_by_name": name})
+            open_c = await db.tickets.count_documents({"created_by_name": name, "status": "open"})
+            closed = await db.tickets.count_documents({"created_by_name": name, "status": "closed"})
+            pending = await db.tickets.count_documents({"created_by_name": name, "status": "pending"})
+            members.append({"name": name, "email": m.get("email", ""), "role": m.get("role", ""), "total": total, "open": open_c, "closed": closed, "pending": pending})
+        return {"team_members": members, "team_size": len(team)}
+    
+    # Admin: get per-manager team breakdown
+    managers = await db.users.find({"role": "manager"}, {"password_hash": 0}).to_list(100)
+    team_data = []
+    for mgr in managers:
+        mgr_id = str(mgr["_id"])
+        mgr_name = mgr.get("name", "")
+        team = await db.users.find({"managed_by": mgr_id}, {"password_hash": 0}).to_list(1000)
+        team_names = [m.get("name", "") for m in team]
+        total = 0
+        open_c = 0
+        closed = 0
+        for tn in team_names:
+            total += await db.tickets.count_documents({"created_by_name": tn})
+            open_c += await db.tickets.count_documents({"created_by_name": tn, "status": "open"})
+            closed += await db.tickets.count_documents({"created_by_name": tn, "status": "closed"})
+        team_data.append({"manager_name": mgr_name, "manager_id": mgr_id, "team_size": len(team), "members": [m.get("name","") for m in team], "total_tickets": total, "open_tickets": open_c, "closed_tickets": closed})
+    
+    unassigned = await db.users.count_documents({"role": "employee", "$or": [{"managed_by": {"$exists": False}}, {"managed_by": ""}, {"managed_by": None}]})
+    return {"teams": team_data, "unassigned_employees": unassigned}
 
 # --- Reports ---
 @api_router.get("/reports")
