@@ -3,8 +3,8 @@ from dotenv import load_dotenv
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-from fastapi import FastAPI, APIRouter, HTTPException, Request, Depends
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Depends, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from bson import ObjectId
@@ -15,8 +15,10 @@ import jwt
 import secrets
 import asyncio
 import resend
+import io
+import csv
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Set
 from datetime import datetime, timezone, timedelta
 
 mongo_url = os.environ['MONGO_URL']
@@ -34,6 +36,32 @@ logger = logging.getLogger(__name__)
 resend.api_key = os.environ.get("RESEND_API_KEY", "")
 SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
 ADMIN_NOTIFICATION_EMAIL = os.environ.get("ADMIN_NOTIFICATION_EMAIL", "")
+
+# --- WebSocket Connection Manager ---
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: dict):
+        import json
+        dead = []
+        for conn in self.active_connections:
+            try:
+                await conn.send_text(json.dumps(message))
+            except Exception:
+                dead.append(conn)
+        for d in dead:
+            self.disconnect(d)
+
+ws_manager = ConnectionManager()
 
 # --- Password Hashing ---
 def hash_password(password: str) -> str:
@@ -374,6 +402,9 @@ async def create_ticket(req: TicketCreate, user: dict = Depends(get_current_user
             </div>"""
         )
 
+    # Broadcast via WebSocket
+    await ws_manager.broadcast({"type": "ticket_created", "ticket": {k: v for k, v in ticket.items() if k != '_id'}, "created_by": user["name"]})
+
     return ticket
 
 @api_router.put("/tickets/{ticket_id}")
@@ -386,6 +417,7 @@ async def update_ticket(ticket_id: str, req: TicketUpdate, user: dict = Depends(
     result = await db.tickets.update_one({"ticket_id": ticket_id}, {"$set": update_data})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Ticket not found")
+    await ws_manager.broadcast({"type": "ticket_updated", "ticket_id": ticket_id, "updates": update_data, "updated_by": user["name"]})
     return {"message": "Ticket updated"}
 
 # --- Assets ---
@@ -417,6 +449,18 @@ async def delete_asset(asset_id: int, user: dict = Depends(require_roles("admin"
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Asset not found")
     return {"message": "Asset deleted"}
+
+# --- Asset Export ---
+@api_router.get("/assets/export")
+async def export_assets(user: dict = Depends(require_roles("admin", "manager"))):
+    assets = await db.assets.find({}, {"_id": 0}).to_list(1000)
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["ID", "Employee Name", "Serial Number", "Model", "RAM", "Assigned Date", "Status"])
+    for a in assets:
+        writer.writerow([a.get("id",""), a.get("employeeName",""), a.get("serialNumber",""), a.get("model",""), a.get("ram",""), a.get("assignedDate",""), a.get("status","")])
+    csv_content = output.getvalue()
+    return JSONResponse(content={"csv_data": csv_content, "filename": f"assets_report_{datetime.now().strftime('%Y%m%d')}.csv"})
 
 # --- Dashboard Stats ---
 @api_router.get("/stats")
@@ -482,6 +526,16 @@ async def update_settings(req: SettingsUpdate, user: dict = Depends(require_role
 @api_router.get("/")
 async def root():
     return {"message": "IT TaskForce API"}
+
+# --- WebSocket Endpoint ---
+@app.websocket("/ws/notifications")
+async def websocket_endpoint(websocket: WebSocket):
+    await ws_manager.connect(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)
 
 app.include_router(api_router)
 app.add_middleware(CORSMiddleware, allow_origins=[os.environ.get("FRONTEND_URL", "http://localhost:3000")], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])

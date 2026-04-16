@@ -27,9 +27,29 @@ const AssetManagementContent = () => {
   const filtered = assets.filter(a => a.employeeName?.toLowerCase().includes(search.toLowerCase()) || a.serialNumber?.toLowerCase().includes(search.toLowerCase()) || a.model?.toLowerCase().includes(search.toLowerCase()));
   const isAdmin = hasRole('admin');
 
+  const exportCSV = async () => {
+    try {
+      const { data } = await axios.get(`${API}/assets/export`, { withCredentials: true });
+      const blob = new Blob([data.csv_data], { type: 'text/csv' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = data.filename; a.click();
+      window.URL.revokeObjectURL(url);
+    } catch { alert('Export failed'); }
+  };
+
   return (
     <div data-testid="assets-content">
-      <h2 className="text-2xl font-bold text-white mb-6">TR Varday Systems - Asset Management</h2>
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-2xl font-bold text-white">TR Varday Systems - Asset Management</h2>
+        {(hasRole('admin', 'manager')) && (
+          <button onClick={exportCSV} data-testid="export-assets-btn"
+            className="px-5 py-2 rounded-lg font-semibold text-sm text-white transition-all hover:-translate-y-0.5"
+            style={{ background: 'linear-gradient(135deg, #22c55e, #16a34a)', boxShadow: '0 5px 20px rgba(34,197,94,0.3)' }}>
+            Export CSV
+          </button>
+        )}
+      </div>
       {!isAdmin && <div className="mb-4 p-3 rounded-lg text-blue-300 text-sm" style={{ background: 'rgba(59,130,246,0.1)', border: '1px solid rgba(59,130,246,0.2)' }}>View-only access. Contact admin to make changes.</div>}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-8">
