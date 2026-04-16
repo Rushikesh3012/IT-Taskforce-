@@ -4,65 +4,81 @@ import { useAuth } from '@/context/AuthContext';
 const Header = ({ pageTitle, toggleSidebar, ws }) => {
   const { user, logout } = useAuth();
   const [showNotifs, setShowNotifs] = useState(false);
+  const bellRef = useRef(null);
   const panelRef = useRef(null);
 
   const roleColors = { admin: 'bg-red-500/20 text-red-400', manager: 'bg-blue-500/20 text-blue-400', employee: 'bg-green-500/20 text-green-400' };
 
+  // Close panel on outside click
   useEffect(() => {
-    const handleClick = (e) => {
-      if (panelRef.current && !panelRef.current.contains(e.target)) setShowNotifs(false);
+    const handler = (e) => {
+      if (
+        showNotifs &&
+        bellRef.current && !bellRef.current.contains(e.target) &&
+        panelRef.current && !panelRef.current.contains(e.target)
+      ) {
+        setShowNotifs(false);
+      }
     };
-    document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
-  }, []);
+    document.addEventListener('click', handler, true);
+    return () => document.removeEventListener('click', handler, true);
+  }, [showNotifs]);
 
-  const toggleNotifs = () => {
-    setShowNotifs(!showNotifs);
-    if (!showNotifs && ws) ws.markAllRead();
+  const handleBellClick = (e) => {
+    e.stopPropagation();
+    const next = !showNotifs;
+    setShowNotifs(next);
+    if (next && ws) ws.markAllRead();
   };
 
   return (
-    <div className="px-8 py-5 flex justify-between items-center" style={{ background: '#111118', borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+    <div className="px-8 py-5 flex justify-between items-center relative" style={{ background: '#111118', borderBottom: '1px solid rgba(255,255,255,0.06)', zIndex: 30 }}>
       <div className="flex items-center gap-4">
         <button onClick={toggleSidebar} className="lg:hidden text-2xl text-gray-400" data-testid="mobile-menu-toggle">☰</button>
         <h2 className="text-xl font-bold text-white" data-testid="page-title">{pageTitle}</h2>
       </div>
       <div className="flex items-center gap-5">
         {/* Notification Bell */}
-        <div className="relative" ref={panelRef}>
-          <button onClick={toggleNotifs} data-testid="notification-btn"
-            className="relative w-10 h-10 rounded-lg flex items-center justify-center text-xl transition-all hover:scale-105"
-            style={{ background: 'rgba(255,255,255,0.05)' }}>
+        <div className="relative">
+          <button ref={bellRef} onClick={handleBellClick} data-testid="notification-btn"
+            className="relative w-10 h-10 rounded-lg flex items-center justify-center text-xl transition-all hover:scale-110"
+            style={{ background: showNotifs ? 'rgba(102,126,234,0.2)' : 'rgba(255,255,255,0.05)', cursor: 'pointer' }}>
             🔔
             {ws && ws.unreadCount > 0 && (
-              <span className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full min-w-[20px] h-5 flex items-center justify-center text-xs font-bold px-1 animate-pulse">
+              <span className="absolute -top-1.5 -right-1.5 bg-red-500 text-white rounded-full min-w-[22px] h-[22px] flex items-center justify-center text-[11px] font-bold px-1 animate-pulse shadow-lg shadow-red-500/30">
                 {ws.unreadCount > 99 ? '99+' : ws.unreadCount}
               </span>
             )}
           </button>
 
           {showNotifs && (
-            <div className="absolute right-0 top-12 w-96 max-h-96 rounded-xl overflow-hidden z-50 animate-slideUp"
-              style={{ background: '#14141e', border: '1px solid rgba(255,255,255,0.1)', boxShadow: '0 20px 60px rgba(0,0,0,0.5)' }}>
-              <div className="p-4 flex justify-between items-center" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+            <div ref={panelRef} className="absolute right-0 top-14 w-[400px] max-h-[420px] rounded-2xl overflow-hidden shadow-2xl"
+              style={{ background: '#14141e', border: '1px solid rgba(102,126,234,0.2)', boxShadow: '0 25px 70px rgba(0,0,0,0.6), 0 0 30px rgba(102,126,234,0.1)', zIndex: 9999 }}>
+              <div className="p-4 flex justify-between items-center" style={{ borderBottom: '1px solid rgba(255,255,255,0.08)', background: 'rgba(102,126,234,0.05)' }}>
                 <h4 className="font-bold text-white text-sm">Notifications</h4>
-                {ws && ws.notifications.length > 0 && (
-                  <button onClick={() => ws.clearNotifications()} className="text-xs text-gray-500 hover:text-gray-300">Clear All</button>
-                )}
+                <div className="flex gap-3">
+                  {ws && ws.notifications.length > 0 && (
+                    <button onClick={(e) => { e.stopPropagation(); ws.clearNotifications(); }} className="text-xs text-purple-400 hover:text-purple-300 font-medium">Clear All</button>
+                  )}
+                </div>
               </div>
-              <div className="overflow-y-auto max-h-72">
+              <div className="overflow-y-auto max-h-[340px]">
                 {(!ws || ws.notifications.length === 0) ? (
-                  <div className="p-8 text-center text-gray-600 text-sm">No notifications yet. Real-time updates will appear here.</div>
+                  <div className="p-10 text-center">
+                    <div className="text-4xl mb-3 opacity-30">🔔</div>
+                    <p className="text-gray-500 text-sm">No notifications yet</p>
+                    <p className="text-gray-600 text-xs mt-1">Real-time updates appear here when tickets are created or updated</p>
+                  </div>
                 ) : (
                   ws.notifications.map(n => (
-                    <div key={n.id} className="px-4 py-3 transition-colors" style={{
+                    <div key={n.id} className="px-4 py-3.5 transition-all hover:bg-white/[0.02]" style={{
                       borderBottom: '1px solid rgba(255,255,255,0.04)',
-                      background: n.read ? 'transparent' : 'rgba(102,126,234,0.05)'
+                      background: n.read ? 'transparent' : 'rgba(102,126,234,0.06)'
                     }}>
                       <div className="flex items-start gap-3">
-                        <div className={`mt-0.5 w-2 h-2 rounded-full flex-shrink-0 ${n.type === 'ticket_created' ? 'bg-green-400' : 'bg-blue-400'}`}></div>
-                        <div>
-                          <p className="text-sm text-gray-300">{n.message}</p>
+                        <div className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${n.type === 'ticket_created' ? 'bg-green-400 shadow-lg shadow-green-400/30' : 'bg-blue-400 shadow-lg shadow-blue-400/30'}`}></div>
+                        <div className="flex-1">
+                          <p className="text-sm text-gray-200 leading-relaxed">{n.message}</p>
                           <p className="text-xs text-gray-600 mt-1">{n.timestamp}</p>
                         </div>
                       </div>

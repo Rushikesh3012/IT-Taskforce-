@@ -2,28 +2,28 @@
 
 ## Architecture
 - Backend: FastAPI + MongoDB + Resend (email) + WebSocket
-- Frontend: React 19 + Tailwind CSS + Chart.js + WebSocket client
+- Frontend: React 19 + Tailwind CSS + Chart.js + WebSocket
 - Auth: JWT (httpOnly cookies) + bcrypt + password reset
-- Theme: Dark (#0a0a0f) with colorful gradient accents
+- Theme: Dark (#0a0a0f) with IT Support 3D login
 
 ## Implemented (April 16, 2026)
-1. Dark theme UI matching HT Studio reference
-2. 3D login page with floating shapes and perspective grid
-3. JWT auth with 3 roles (Admin/Manager/Employee)
-4. Reports & Analytics with charts + CSV export
-5. Settings page (company name, email, categories, auto-assign)
-6. Password reset flow (forgot → email → reset)
-7. Email notifications via Resend (ticket creation → admin)
-8. Real-time WebSocket notifications (bell icon with panel)
-9. Asset CSV export feature
-10. User Management (admin only)
-11. TR Varday Systems asset management
-12. Brute force protection
-13. Responsive design
+1. Dark theme UI with colorful gradient accents
+2. IT Support themed 3D login (shield+gear logo, server rack, monitor, WiFi, ticket SVGs)
+3. JWT auth with RBAC (Admin/Manager/Employee)
+4. Audit logging for all admin actions (role changes, user deletes, ticket updates, comments)
+5. TR Varday Systems removed from Manager sidebar (admin-only)
+6. Manager sees only team members' tickets (managed_by field)
+7. Comment section on tickets (admin/manager can add comments when closing/updating)
+8. Ticket detail modal with status update + comments thread
+9. Notification bell fixed - opens/closes properly, shows real-time WebSocket notifications
+10. Reports & Analytics with CSV export
+11. Settings page (admin only)
+12. Password reset flow
+13. Email notifications via Resend (to rushikeshpawar.it.pune@gmail.com)
+14. Real-time WebSocket notifications
+15. Asset CSV export
 
 ## Credentials
 - Admin: admin@company.com / admin123
 - Manager: manager@company.com / manager123
 - Employee: employee@company.com / employee123
-- Resend API key configured
-- Notification email: rushikeshpawar.it.pune@gmail.com

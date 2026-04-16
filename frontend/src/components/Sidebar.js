@@ -5,8 +5,9 @@ const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen }) => {
   const allMenuItems = [
     { id: 'dashboard', icon: '📊', label: 'Dashboard', roles: ['admin', 'manager', 'employee'] },
     { id: 'tickets', icon: '🎫', label: 'Tickets', roles: ['admin', 'manager', 'employee'] },
-    { id: 'assets', icon: '💻', label: 'TR Varday Systems', roles: ['admin', 'manager'] },
+    { id: 'assets', icon: '💻', label: 'TR Varday Systems', roles: ['admin'] },
     { id: 'reports', icon: '📈', label: 'Reports', roles: ['admin', 'manager'] },
+    { id: 'audit', icon: '📋', label: 'Audit Logs', roles: ['admin'] },
     { id: 'settings', icon: '⚙️', label: 'Settings', roles: ['admin'] },
     { id: 'users', icon: '👥', label: 'User Management', roles: ['admin'] }
   ];

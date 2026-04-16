@@ -9,6 +9,7 @@ import AssetManagementContent from './AssetManagementContent';
 import ReportsContent from './ReportsContent';
 import SettingsContent from './SettingsContent';
 import UserManagement from './UserManagement';
+import AuditLogs from './AuditLogs';
 
 const Dashboard = () => {
   const { hasRole } = useAuth();
@@ -16,16 +17,17 @@ const Dashboard = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const ws = useWebSocket();
 
-  const titles = { dashboard: 'Dashboard', tickets: 'Tickets', assets: 'TR Varday Systems', reports: 'Reports & Analytics', settings: 'Settings', users: 'User Management' };
+  const titles = { dashboard: 'Dashboard', tickets: 'Tickets', assets: 'TR Varday Systems', reports: 'Reports & Analytics', settings: 'Settings', users: 'User Management', audit: 'Audit Logs' };
 
   const renderContent = () => {
     switch(activeTab) {
       case 'dashboard': return <DashboardContent />;
       case 'tickets': return <TicketsContent />;
-      case 'assets': return <AssetManagementContent />;
+      case 'assets': return hasRole('admin') ? <AssetManagementContent /> : null;
       case 'reports': return <ReportsContent />;
       case 'settings': return hasRole('admin') ? <SettingsContent /> : null;
       case 'users': return hasRole('admin') ? <UserManagement /> : null;
+      case 'audit': return hasRole('admin') ? <AuditLogs /> : null;
       default: return <DashboardContent />;
     }
   };

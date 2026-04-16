@@ -134,6 +134,10 @@ class TicketUpdate(BaseModel):
     priority: Optional[str] = None
     category: Optional[str] = None
     description: Optional[str] = None
+    comment: Optional[str] = None
+
+class CommentCreate(BaseModel):
+    text: str
 
 class AssetCreate(BaseModel):
     employeeName: str
@@ -167,6 +171,7 @@ def serialize_user(user: dict) -> dict:
         "email": user["email"],
         "name": user["name"],
         "role": user["role"],
+        "managed_by": user.get("managed_by", ""),
         "initials": "".join([w[0].upper() for w in user["name"].split()[:2]]) if user.get("name") else "U",
         "created_at": user.get("created_at", "").isoformat() if isinstance(user.get("created_at"), datetime) else str(user.get("created_at", ""))
     }
@@ -174,6 +179,17 @@ def serialize_user(user: dict) -> dict:
 def set_auth_cookies(response, access_token, refresh_token):
     response.set_cookie(key="access_token", value=access_token, httponly=True, secure=False, samesite="lax", max_age=86400, path="/")
     response.set_cookie(key="refresh_token", value=refresh_token, httponly=True, secure=False, samesite="lax", max_age=604800, path="/")
+
+# --- Audit Log Helper ---
+async def log_audit(user: dict, action: str, details: str = ""):
+    await db.audit_logs.insert_one({
+        "user_id": user.get("_id", ""),
+        "user_name": user.get("name", ""),
+        "user_role": user.get("role", ""),
+        "action": action,
+        "details": details,
+        "timestamp": datetime.now(timezone.utc).isoformat()
+    })
 
 # --- Email Helper ---
 async def send_email_notification(to_email: str, subject: str, html_content: str):
@@ -338,26 +354,56 @@ async def list_users(user: dict = Depends(require_roles("admin"))):
 async def update_user_role(user_id: str, request: Request, user: dict = Depends(require_roles("admin"))):
     body = await request.json()
     new_role = body.get("role", "").lower()
+    managed_by = body.get("managed_by", None)
     if new_role not in ("admin", "manager", "employee"):
         raise HTTPException(status_code=400, detail="Invalid role")
-    result = await db.users.update_one({"_id": ObjectId(user_id)}, {"$set": {"role": new_role}})
+    update = {"role": new_role}
+    if managed_by is not None:
+        update["managed_by"] = managed_by
+    result = await db.users.update_one({"_id": ObjectId(user_id)}, {"$set": update})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
+    await log_audit(user, "role_change", f"Changed user {user_id} role to {new_role}")
     return {"message": "Role updated"}
+
+@api_router.put("/users/{user_id}/manager")
+async def assign_manager(user_id: str, request: Request, user: dict = Depends(require_roles("admin"))):
+    body = await request.json()
+    manager_id = body.get("manager_id", "")
+    await db.users.update_one({"_id": ObjectId(user_id)}, {"$set": {"managed_by": manager_id}})
+    await log_audit(user, "assign_manager", f"Assigned manager {manager_id} to user {user_id}")
+    return {"message": "Manager assigned"}
 
 @api_router.delete("/users/{user_id}")
 async def delete_user(user_id: str, user: dict = Depends(require_roles("admin"))):
     if user_id == user["_id"]:
         raise HTTPException(status_code=400, detail="Cannot delete yourself")
+    target = await db.users.find_one({"_id": ObjectId(user_id)})
     result = await db.users.delete_one({"_id": ObjectId(user_id)})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
+    await log_audit(user, "user_delete", f"Deleted user {target.get('email', user_id) if target else user_id}")
     return {"message": "User deleted"}
+
+# --- Audit Logs ---
+@api_router.get("/audit-logs")
+async def get_audit_logs(user: dict = Depends(require_roles("admin"))):
+    logs = await db.audit_logs.find({}, {"_id": 0}).sort("timestamp", -1).to_list(200)
+    return logs
 
 # --- Tickets ---
 @api_router.get("/tickets")
 async def get_tickets(user: dict = Depends(get_current_user)):
-    query = {"created_by": user["_id"]} if user["role"] == "employee" else {}
+    if user["role"] == "employee":
+        query = {"created_by": user["_id"]}
+    elif user["role"] == "manager":
+        # Manager sees tickets from their team members (employees managed by them)
+        team_members = await db.users.find({"managed_by": user["_id"]}, {"_id": 0, "email": 1, "name": 1}).to_list(1000)
+        team_ids = [user["_id"]] + [m.get("email", "") for m in team_members]
+        team_names = [user["name"]] + [m.get("name", "") for m in team_members]
+        query = {"$or": [{"created_by": {"$in": team_ids}}, {"created_by_name": {"$in": team_names}}, {"created_by": "system"}]}
+    else:
+        query = {}
     tickets = await db.tickets.find(query, {"_id": 0}).to_list(1000)
     return tickets
 
@@ -411,14 +457,44 @@ async def create_ticket(req: TicketCreate, user: dict = Depends(get_current_user
 async def update_ticket(ticket_id: str, req: TicketUpdate, user: dict = Depends(get_current_user)):
     if user["role"] == "employee":
         raise HTTPException(status_code=403, detail="Employees cannot edit tickets")
-    update_data = {k: v for k, v in req.model_dump().items() if v is not None}
-    if not update_data:
-        raise HTTPException(status_code=400, detail="No update data")
-    result = await db.tickets.update_one({"ticket_id": ticket_id}, {"$set": update_data})
-    if result.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Ticket not found")
+    update_data = {k: v for k, v in req.model_dump().items() if v is not None and k != 'comment'}
+    
+    # Handle comment when closing/updating
+    if req.comment:
+        comment_doc = {
+            "text": req.comment,
+            "author": user["name"],
+            "author_role": user["role"],
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+        await db.tickets.update_one({"ticket_id": ticket_id}, {"$push": {"comments": comment_doc}})
+    
+    if update_data:
+        result = await db.tickets.update_one({"ticket_id": ticket_id}, {"$set": update_data})
+        if result.matched_count == 0:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+    
+    await log_audit(user, "ticket_update", f"Updated {ticket_id}: {update_data}")
     await ws_manager.broadcast({"type": "ticket_updated", "ticket_id": ticket_id, "updates": update_data, "updated_by": user["name"]})
     return {"message": "Ticket updated"}
+
+@api_router.post("/tickets/{ticket_id}/comments")
+async def add_comment(ticket_id: str, req: CommentCreate, user: dict = Depends(get_current_user)):
+    if user["role"] == "employee":
+        raise HTTPException(status_code=403, detail="Employees cannot comment")
+    comment = {"text": req.text, "author": user["name"], "author_role": user["role"], "timestamp": datetime.now(timezone.utc).isoformat()}
+    result = await db.tickets.update_one({"ticket_id": ticket_id}, {"$push": {"comments": comment}})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    await log_audit(user, "ticket_comment", f"Commented on {ticket_id}")
+    return {"message": "Comment added", "comment": comment}
+
+@api_router.get("/tickets/{ticket_id}/comments")
+async def get_comments(ticket_id: str, user: dict = Depends(get_current_user)):
+    ticket = await db.tickets.find_one({"ticket_id": ticket_id}, {"_id": 0, "comments": 1})
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    return ticket.get("comments", [])
 
 # --- Assets ---
 @api_router.get("/assets")
