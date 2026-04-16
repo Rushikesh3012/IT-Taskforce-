@@ -1,10 +1,17 @@
-const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen, onLogout }) => {
-  const menuItems = [
-    { id: 'dashboard', icon: '📊', label: 'Dashboard' },
-    { id: 'tickets', icon: '🎫', label: 'Tickets' },
-    { id: 'assets', icon: '💻', label: 'TR Varday Systems' },
-    { id: 'reports', icon: '📈', label: 'Reports' }
+import { useAuth } from '@/context/AuthContext';
+
+const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen }) => {
+  const { hasRole, logout } = useAuth();
+
+  const allMenuItems = [
+    { id: 'dashboard', icon: '📊', label: 'Dashboard', roles: ['admin', 'manager', 'employee'] },
+    { id: 'tickets', icon: '🎫', label: 'Tickets', roles: ['admin', 'manager', 'employee'] },
+    { id: 'assets', icon: '💻', label: 'TR Varday Systems', roles: ['admin', 'manager'] },
+    { id: 'reports', icon: '📈', label: 'Reports', roles: ['admin', 'manager'] },
+    { id: 'users', icon: '👥', label: 'User Management', roles: ['admin'] }
   ];
+
+  const menuItems = allMenuItems.filter(item => hasRole(...item.roles));
 
   const handleMenuClick = (id) => {
     setActiveTab(id);
@@ -14,13 +21,11 @@ const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen, onLogou
   };
 
   const handleLogout = () => {
-    // Instant logout without confirmation
-    onLogout();
+    logout();
   };
 
   return (
     <>
-      {/* Overlay for mobile */}
       {sidebarOpen && (
         <div 
           className="fixed inset-0 bg-black/50 z-40 lg:hidden"
@@ -28,7 +33,7 @@ const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen, onLogou
         ></div>
       )}
       
-      <div className={`fixed left-0 top-0 h-screen w-64 bg-white shadow-xl z-50 transform transition-transform duration-300 ${
+      <div data-testid="sidebar" className={`fixed left-0 top-0 h-screen w-64 bg-white shadow-xl z-50 transform transition-transform duration-300 ${
         sidebarOpen ? 'translate-x-0' : '-translate-x-full'
       } lg:translate-x-0 flex flex-col`}>
         <div className="p-6 flex items-center gap-3 border-b border-gray-200">
@@ -44,6 +49,7 @@ const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen, onLogou
           {menuItems.map(item => (
             <div
               key={item.id}
+              data-testid={`sidebar-${item.id}`}
               onClick={() => handleMenuClick(item.id)}
               className={`flex items-center gap-3 px-4 py-3 mb-2 rounded-lg cursor-pointer font-medium text-sm transition-all ${
                 activeTab === item.id 
@@ -60,9 +66,9 @@ const Sidebar = ({ activeTab, setActiveTab, sidebarOpen, setSidebarOpen, onLogou
           ))}
         </div>
 
-        {/* Logout Button at Bottom */}
         <div className="p-4 border-t border-gray-200">
           <button
+            data-testid="sidebar-logout-btn"
             onClick={handleLogout}
             className="w-full flex items-center gap-3 px-4 py-3 rounded-lg cursor-pointer font-medium text-sm transition-all text-red-600 hover:bg-red-50"
           >
