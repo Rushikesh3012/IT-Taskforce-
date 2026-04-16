@@ -5,7 +5,6 @@ import DashboardContent from './DashboardContent';
 import TicketsContent from './TicketsContent';
 import AssetManagementContent from './AssetManagementContent';
 import ReportsContent from './ReportsContent';
-import SettingsContent from './SettingsContent';
 
 const Dashboard = ({ user, onLogout }) => {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -17,7 +16,6 @@ const Dashboard = ({ user, onLogout }) => {
       case 'tickets': return 'Tickets';
       case 'assets': return 'TR Varday Systems';
       case 'reports': return 'Reports';
-      case 'settings': return 'Settings';
       default: return 'Dashboard';
     }
   };
@@ -28,7 +26,6 @@ const Dashboard = ({ user, onLogout }) => {
       case 'tickets': return <TicketsContent />;
       case 'assets': return <AssetManagementContent />;
       case 'reports': return <ReportsContent />;
-      case 'settings': return <SettingsContent />;
       default: return <DashboardContent />;
     }
   };
@@ -40,6 +37,7 @@ const Dashboard = ({ user, onLogout }) => {
         setActiveTab={setActiveTab}
         sidebarOpen={sidebarOpen}
         setSidebarOpen={setSidebarOpen}
+        onLogout={onLogout}
       />
       
       <div className="flex-1 lg:ml-64 min-h-screen overflow-y-auto">

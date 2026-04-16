@@ -1,8 +1,7 @@
 const Header = ({ user, onLogout, pageTitle, toggleSidebar }) => {
   const handleLogout = () => {
-    if (window.confirm('Are you sure you want to logout?')) {
-      onLogout();
-    }
+    // Instant logout without confirmation
+    onLogout();
   };
 
   return (
@@ -10,7 +9,7 @@ const Header = ({ user, onLogout, pageTitle, toggleSidebar }) => {
       <div className="flex items-center gap-4">
         <button 
           onClick={toggleSidebar}
-          className="lg:hidden text-2xl text-gray-700"
+          className="lg:hidden text-2xl text-gray-700 hover:text-purple-600 transition-colors"
         >
           ☰
         </button>
@@ -27,17 +26,17 @@ const Header = ({ user, onLogout, pageTitle, toggleSidebar }) => {
           <div className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold" style={{
             background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)'
           }}>
-            {user?.initials || 'RP'}
+            {user?.initials || 'U'}
           </div>
           <div className="hidden md:block">
-            <div className="font-semibold text-gray-800 text-sm">{user?.name || 'Rushikesh Pawar'}</div>
-            <div className="text-gray-500 text-xs">{user?.role || 'IT Manager'}</div>
+            <div className="font-semibold text-gray-800 text-sm">{user?.name || 'User'}</div>
+            <div className="text-gray-500 text-xs">{user?.role || 'Admin'}</div>
           </div>
         </div>
         
         <button 
           onClick={handleLogout}
-          className="bg-gray-50 text-red-500 px-3 py-2 rounded-lg hover:bg-red-50 transition-all text-xs font-semibold"
+          className="bg-red-50 text-red-600 px-4 py-2 rounded-lg hover:bg-red-100 transition-all text-sm font-semibold"
         >
           Logout
         </button>
