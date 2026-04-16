@@ -13,58 +13,52 @@ import logging
 import bcrypt
 import jwt
 import secrets
-from pydantic import BaseModel, Field
+import asyncio
+import resend
+from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime, timezone, timedelta
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
-
 JWT_ALGORITHM = "HS256"
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
+# Resend setup
+resend.api_key = os.environ.get("RESEND_API_KEY", "")
+SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+ADMIN_NOTIFICATION_EMAIL = os.environ.get("ADMIN_NOTIFICATION_EMAIL", "")
+
 # --- Password Hashing ---
 def hash_password(password: str) -> str:
-    salt = bcrypt.gensalt()
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+def verify_password(plain: str, hashed: str) -> bool:
+    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
 
 # --- JWT ---
-def get_jwt_secret() -> str:
+def get_jwt_secret():
     return os.environ["JWT_SECRET"]
 
 def create_access_token(user_id: str, email: str, role: str) -> str:
-    payload = {
-        "sub": user_id, "email": email, "role": role,
-        "exp": datetime.now(timezone.utc) + timedelta(hours=24),
-        "type": "access"
-    }
-    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+    return jwt.encode({"sub": user_id, "email": email, "role": role, "exp": datetime.now(timezone.utc) + timedelta(hours=24), "type": "access"}, get_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 def create_refresh_token(user_id: str) -> str:
-    payload = {
-        "sub": user_id,
-        "exp": datetime.now(timezone.utc) + timedelta(days=7),
-        "type": "refresh"
-    }
-    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+    return jwt.encode({"sub": user_id, "exp": datetime.now(timezone.utc) + timedelta(days=7), "type": "refresh"}, get_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 # --- Auth Helper ---
 async def get_current_user(request: Request) -> dict:
     token = request.cookies.get("access_token")
     if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
@@ -83,14 +77,14 @@ async def get_current_user(request: Request) -> dict:
         raise HTTPException(status_code=401, detail="Invalid token")
 
 def require_roles(*roles):
-    async def dependency(request: Request):
+    async def dep(request: Request):
         user = await get_current_user(request)
         if user["role"] not in roles:
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         return user
-    return dependency
+    return dep
 
-# --- Pydantic Models ---
+# --- Models ---
 class LoginRequest(BaseModel):
     email: str
     password: str
@@ -126,6 +120,19 @@ class AssetUpdate(BaseModel):
     ram: Optional[str] = None
     status: Optional[str] = None
 
+class PasswordResetRequest(BaseModel):
+    email: str
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: str
+
+class SettingsUpdate(BaseModel):
+    company_name: Optional[str] = None
+    notification_email: Optional[str] = None
+    ticket_categories: Optional[List[str]] = None
+    auto_assign: Optional[bool] = None
+
 def serialize_user(user: dict) -> dict:
     return {
         "id": str(user["_id"]),
@@ -140,20 +147,32 @@ def set_auth_cookies(response, access_token, refresh_token):
     response.set_cookie(key="access_token", value=access_token, httponly=True, secure=False, samesite="lax", max_age=86400, path="/")
     response.set_cookie(key="refresh_token", value=refresh_token, httponly=True, secure=False, samesite="lax", max_age=604800, path="/")
 
+# --- Email Helper ---
+async def send_email_notification(to_email: str, subject: str, html_content: str):
+    if not resend.api_key:
+        logger.warning("No Resend API key configured, skipping email")
+        return
+    try:
+        params = {"from": SENDER_EMAIL, "to": [to_email], "subject": subject, "html": html_content}
+        result = await asyncio.to_thread(resend.Emails.send, params)
+        logger.info(f"Email sent to {to_email}: {result}")
+        return result
+    except Exception as e:
+        logger.error(f"Failed to send email to {to_email}: {e}")
+
 # --- Auth Endpoints ---
 @api_router.post("/auth/login")
 async def login(req: LoginRequest, request: Request):
     email = req.email.strip().lower()
     ip = request.client.host
     identifier = f"{ip}:{email}"
-    # Brute force check
     attempt = await db.login_attempts.find_one({"identifier": identifier})
     if attempt and attempt.get("count", 0) >= 5:
-        lockout_until = attempt.get("locked_until")
-        if lockout_until:
-            if isinstance(lockout_until, str):
-                lockout_until = datetime.fromisoformat(lockout_until)
-            if datetime.now(timezone.utc) < lockout_until:
+        lockout = attempt.get("locked_until")
+        if lockout:
+            if isinstance(lockout, str):
+                lockout = datetime.fromisoformat(lockout)
+            if datetime.now(timezone.utc) < lockout:
                 raise HTTPException(status_code=429, detail="Account locked. Try again in 15 minutes.")
             else:
                 await db.login_attempts.delete_one({"identifier": identifier})
@@ -190,33 +209,22 @@ async def register(req: RegisterRequest, request: Request):
             raise
     else:
         try:
-            current_user = await get_current_user(request)
-            if current_user["role"] == "admin":
+            cu = await get_current_user(request)
+            if cu["role"] == "admin":
                 is_admin_creating = True
         except HTTPException:
             pass
 
     email = req.email.strip().lower()
-    existing = await db.users.find_one({"email": email})
-    if existing:
+    if await db.users.find_one({"email": email}):
         raise HTTPException(status_code=400, detail="Email already registered")
 
-    hashed = hash_password(req.password)
-    user_doc = {
-        "email": email,
-        "password_hash": hashed,
-        "name": req.name,
-        "role": role,
-        "created_at": datetime.now(timezone.utc)
-    }
+    user_doc = {"email": email, "password_hash": hash_password(req.password), "name": req.name, "role": role, "created_at": datetime.now(timezone.utc)}
     result = await db.users.insert_one(user_doc)
     user_doc["_id"] = result.inserted_id
     response = JSONResponse(content=serialize_user(user_doc), status_code=201)
-    # Don't set cookies when admin is creating a user (would break admin session)
     if not is_admin_creating:
-        access_token = create_access_token(str(user_doc["_id"]), email, role)
-        refresh_token = create_refresh_token(str(user_doc["_id"]))
-        set_auth_cookies(response, access_token, refresh_token)
+        set_auth_cookies(response, create_access_token(str(user_doc["_id"]), email, role), create_refresh_token(str(user_doc["_id"])))
     return response
 
 @api_router.post("/auth/logout")
@@ -242,14 +250,57 @@ async def refresh_token(request: Request):
         user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
-        access_token = create_access_token(str(user["_id"]), user["email"], user["role"])
         response = JSONResponse(content=serialize_user(user))
-        response.set_cookie(key="access_token", value=access_token, httponly=True, secure=False, samesite="lax", max_age=86400, path="/")
+        response.set_cookie(key="access_token", value=create_access_token(str(user["_id"]), user["email"], user["role"]), httponly=True, secure=False, samesite="lax", max_age=86400, path="/")
         return response
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
 
-# --- User Management (Admin Only) ---
+# --- Password Reset ---
+@api_router.post("/auth/forgot-password")
+async def forgot_password(req: PasswordResetRequest):
+    email = req.email.strip().lower()
+    user = await db.users.find_one({"email": email})
+    if not user:
+        return {"message": "If the email exists, a reset link has been sent."}
+
+    token = secrets.token_urlsafe(32)
+    await db.password_reset_tokens.insert_one({
+        "token": token,
+        "user_id": str(user["_id"]),
+        "email": email,
+        "expires_at": datetime.now(timezone.utc) + timedelta(hours=1),
+        "used": False
+    })
+
+    frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:3000")
+    reset_link = f"{frontend_url}?reset_token={token}"
+    logger.info(f"Password reset link for {email}: {reset_link}")
+
+    await send_email_notification(
+        email,
+        "IT TaskForce - Password Reset",
+        f"<h2>Password Reset Request</h2><p>Click the link below to reset your password:</p><p><a href='{reset_link}' style='color: #667eea; font-weight: bold;'>Reset Password</a></p><p>This link expires in 1 hour.</p><p>If you didn't request this, please ignore this email.</p>"
+    )
+    return {"message": "If the email exists, a reset link has been sent."}
+
+@api_router.post("/auth/reset-password")
+async def reset_password(req: PasswordResetConfirm):
+    token_doc = await db.password_reset_tokens.find_one({"token": req.token, "used": False})
+    if not token_doc:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset token")
+
+    expires = token_doc["expires_at"]
+    if isinstance(expires, str):
+        expires = datetime.fromisoformat(expires)
+    if datetime.now(timezone.utc) > expires:
+        raise HTTPException(status_code=400, detail="Reset token has expired")
+
+    await db.users.update_one({"_id": ObjectId(token_doc["user_id"])}, {"$set": {"password_hash": hash_password(req.new_password)}})
+    await db.password_reset_tokens.update_one({"token": req.token}, {"$set": {"used": True}})
+    return {"message": "Password reset successfully"}
+
+# --- User Management ---
 @api_router.get("/users")
 async def list_users(user: dict = Depends(require_roles("admin"))):
     users = await db.users.find({}, {"password_hash": 0}).to_list(1000)
@@ -278,10 +329,8 @@ async def delete_user(user_id: str, user: dict = Depends(require_roles("admin"))
 # --- Tickets ---
 @api_router.get("/tickets")
 async def get_tickets(user: dict = Depends(get_current_user)):
-    if user["role"] == "employee":
-        tickets = await db.tickets.find({"created_by": user["_id"]}, {"_id": 0}).to_list(1000)
-    else:
-        tickets = await db.tickets.find({}, {"_id": 0}).to_list(1000)
+    query = {"created_by": user["_id"]} if user["role"] == "employee" else {}
+    tickets = await db.tickets.find(query, {"_id": 0}).to_list(1000)
     return tickets
 
 @api_router.post("/tickets", status_code=201)
@@ -301,6 +350,30 @@ async def create_ticket(req: TicketCreate, user: dict = Depends(get_current_user
     }
     await db.tickets.insert_one(ticket)
     ticket.pop("_id", None)
+
+    # Send email notification to admin
+    if ADMIN_NOTIFICATION_EMAIL:
+        await send_email_notification(
+            ADMIN_NOTIFICATION_EMAIL,
+            f"New Ticket Created: {ticket['ticket_id']} - {req.category}",
+            f"""<div style='font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;'>
+                <div style='background: linear-gradient(135deg, #667eea, #764ba2); padding: 20px; color: white; border-radius: 8px 8px 0 0;'>
+                    <h2 style='margin: 0;'>New Ticket Created</h2>
+                </div>
+                <div style='background: #1a1b2e; padding: 20px; color: #e0e0e0; border-radius: 0 0 8px 8px;'>
+                    <p><strong>Ticket ID:</strong> {ticket['ticket_id']}</p>
+                    <p><strong>Created By:</strong> {user['name']} ({user['email']})</p>
+                    <p><strong>Employee:</strong> {req.employee}</p>
+                    <p><strong>Category:</strong> {req.category}</p>
+                    <p><strong>Priority:</strong> {req.priority.upper()}</p>
+                    <p><strong>Description:</strong> {req.description}</p>
+                    <p><strong>Date:</strong> {ticket['date']}</p>
+                    <hr style='border-color: #333;'>
+                    <p style='color: #888; font-size: 12px;'>IT TaskForce - Professional Ticketing System</p>
+                </div>
+            </div>"""
+        )
+
     return ticket
 
 @api_router.put("/tickets/{ticket_id}")
@@ -318,21 +391,12 @@ async def update_ticket(ticket_id: str, req: TicketUpdate, user: dict = Depends(
 # --- Assets ---
 @api_router.get("/assets")
 async def get_assets(user: dict = Depends(get_current_user)):
-    assets = await db.assets.find({}, {"_id": 0}).to_list(1000)
-    return assets
+    return await db.assets.find({}, {"_id": 0}).to_list(1000)
 
 @api_router.post("/assets", status_code=201)
 async def create_asset(req: AssetCreate, user: dict = Depends(require_roles("admin"))):
     count = await db.assets.count_documents({})
-    asset = {
-        "id": count + 1,
-        "employeeName": req.employeeName,
-        "serialNumber": req.serialNumber,
-        "model": req.model,
-        "ram": req.ram,
-        "assignedDate": datetime.now(timezone.utc).strftime("%d %b %Y"),
-        "status": "Active"
-    }
+    asset = {"id": count + 1, "employeeName": req.employeeName, "serialNumber": req.serialNumber, "model": req.model, "ram": req.ram, "assignedDate": datetime.now(timezone.utc).strftime("%d %b %Y"), "status": "Active"}
     await db.assets.insert_one(asset)
     asset.pop("_id", None)
     return asset
@@ -357,34 +421,72 @@ async def delete_asset(asset_id: int, user: dict = Depends(require_roles("admin"
 # --- Dashboard Stats ---
 @api_router.get("/stats")
 async def get_stats(user: dict = Depends(get_current_user)):
-    if user["role"] == "employee":
-        total = await db.tickets.count_documents({"created_by": user["_id"]})
-        open_count = await db.tickets.count_documents({"created_by": user["_id"], "status": "open"})
-        closed = await db.tickets.count_documents({"created_by": user["_id"], "status": "closed"})
-        pending = await db.tickets.count_documents({"created_by": user["_id"], "status": "pending"})
-    else:
-        total = await db.tickets.count_documents({})
-        open_count = await db.tickets.count_documents({"status": "open"})
-        closed = await db.tickets.count_documents({"status": "closed"})
-        pending = await db.tickets.count_documents({"status": "pending"})
-    return {"total": total, "open": open_count, "closed": closed, "pending": pending}
+    query = {"created_by": user["_id"]} if user["role"] == "employee" else {}
+    total = await db.tickets.count_documents(query)
+    open_c = await db.tickets.count_documents({**query, "status": "open"})
+    closed = await db.tickets.count_documents({**query, "status": "closed"})
+    pending = await db.tickets.count_documents({**query, "status": "pending"})
+    return {"total": total, "open": open_c, "closed": closed, "pending": pending}
+
+# --- Reports ---
+@api_router.get("/reports")
+async def get_reports(user: dict = Depends(require_roles("admin", "manager"))):
+    tickets = await db.tickets.find({}, {"_id": 0}).to_list(1000)
+    by_category = {}
+    by_priority = {}
+    by_status = {}
+    by_month = {}
+    for t in tickets:
+        cat = t.get("category", "Other")
+        by_category[cat] = by_category.get(cat, 0) + 1
+        pri = t.get("priority", "medium")
+        by_priority[pri] = by_priority.get(pri, 0) + 1
+        st = t.get("status", "open")
+        by_status[st] = by_status.get(st, 0) + 1
+        date_str = t.get("date", "")
+        if date_str:
+            parts = date_str.split(" ")
+            if len(parts) >= 2:
+                month_key = f"{parts[1]} {parts[2] if len(parts) > 2 else ''}"
+                by_month[month_key] = by_month.get(month_key, 0) + 1
+
+    return {"total_tickets": len(tickets), "by_category": by_category, "by_priority": by_priority, "by_status": by_status, "by_month": by_month, "tickets": tickets}
+
+@api_router.get("/reports/export")
+async def export_reports(user: dict = Depends(require_roles("admin", "manager"))):
+    tickets = await db.tickets.find({}, {"_id": 0}).to_list(1000)
+    csv_header = "Ticket ID,Employee,Category,Status,Priority,Date,Description\n"
+    csv_rows = ""
+    for t in tickets:
+        desc = t.get("description", "").replace(",", ";").replace("\n", " ")
+        csv_rows += f"{t.get('ticket_id','')},{t.get('employee','')},{t.get('category','')},{t.get('status','')},{t.get('priority','')},{t.get('date','')},{desc}\n"
+    return JSONResponse(content={"csv_data": csv_header + csv_rows, "filename": f"tickets_report_{datetime.now().strftime('%Y%m%d')}.csv"})
+
+# --- Settings ---
+@api_router.get("/settings")
+async def get_settings(user: dict = Depends(require_roles("admin"))):
+    settings = await db.settings.find_one({"key": "app_settings"}, {"_id": 0})
+    if not settings:
+        settings = {"key": "app_settings", "company_name": "IT TaskForce", "notification_email": ADMIN_NOTIFICATION_EMAIL, "ticket_categories": ["System Issue", "Network Issue", "Accessories", "Other"], "auto_assign": False}
+        await db.settings.insert_one(settings)
+    return settings
+
+@api_router.put("/settings")
+async def update_settings(req: SettingsUpdate, user: dict = Depends(require_roles("admin"))):
+    update_data = {k: v for k, v in req.model_dump().items() if v is not None}
+    if not update_data:
+        raise HTTPException(status_code=400, detail="No update data")
+    await db.settings.update_one({"key": "app_settings"}, {"$set": update_data}, upsert=True)
+    return {"message": "Settings updated"}
 
 @api_router.get("/")
 async def root():
     return {"message": "IT TaskForce API"}
 
-# Include router and middleware
 app.include_router(api_router)
+app.add_middleware(CORSMiddleware, allow_origins=[os.environ.get("FRONTEND_URL", "http://localhost:3000")], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[os.environ.get("FRONTEND_URL", "http://localhost:3000")],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# --- Seed Data ---
+# --- Seed ---
 async def seed_data():
     await db.users.create_index("email", unique=True)
     await db.login_attempts.create_index("identifier")
@@ -394,74 +496,32 @@ async def seed_data():
         {"email": "manager@company.com", "password": "manager123", "name": "Rushikesh Pawar", "role": "manager"},
         {"email": "employee@company.com", "password": "employee123", "name": "John Doe", "role": "employee"},
     ]
-
     for u in users_to_seed:
         existing = await db.users.find_one({"email": u["email"]})
         if not existing:
-            await db.users.insert_one({
-                "email": u["email"],
-                "password_hash": hash_password(u["password"]),
-                "name": u["name"],
-                "role": u["role"],
-                "created_at": datetime.now(timezone.utc)
-            })
+            await db.users.insert_one({"email": u["email"], "password_hash": hash_password(u["password"]), "name": u["name"], "role": u["role"], "created_at": datetime.now(timezone.utc)})
             logger.info(f"Seeded user: {u['email']} ({u['role']})")
-        else:
-            if not verify_password(u["password"], existing["password_hash"]):
-                await db.users.update_one({"email": u["email"]}, {"$set": {"password_hash": hash_password(u["password"])}})
+        elif not verify_password(u["password"], existing["password_hash"]):
+            await db.users.update_one({"email": u["email"]}, {"$set": {"password_hash": hash_password(u["password"])}})
 
-    # Seed sample tickets if empty
     if await db.tickets.count_documents({}) == 0:
-        sample_tickets = [
+        await db.tickets.insert_many([
             {"ticket_id": "TKT-001", "employee": "Rushikesh Pawar", "category": "System Issue", "status": "open", "priority": "high", "description": "Computer not starting", "date": "15 Apr 2026", "created_by": "system", "created_by_name": "System", "created_at": datetime.now(timezone.utc).isoformat()},
             {"ticket_id": "TKT-002", "employee": "John Doe", "category": "Network Issue", "status": "closed", "priority": "medium", "description": "WiFi connection problem", "date": "14 Apr 2026", "created_by": "system", "created_by_name": "System", "created_at": datetime.now(timezone.utc).isoformat()},
             {"ticket_id": "TKT-003", "employee": "Jane Smith", "category": "Accessories", "status": "pending", "priority": "low", "description": "Need new keyboard", "date": "13 Apr 2026", "created_by": "system", "created_by_name": "System", "created_at": datetime.now(timezone.utc).isoformat()},
-        ]
-        await db.tickets.insert_many(sample_tickets)
-        logger.info("Seeded sample tickets")
+        ])
 
-    # Seed sample assets if empty
     if await db.assets.count_documents({}) == 0:
-        sample_assets = [
+        await db.assets.insert_many([
             {"id": 1, "employeeName": "Rushikesh Pawar", "serialNumber": "LP-2024-001", "model": "Dell Latitude 7420", "ram": "16GB", "assignedDate": "10 Jan 2024", "status": "Active"},
             {"id": 2, "employeeName": "John Doe", "serialNumber": "LP-2024-002", "model": "HP EliteBook 840", "ram": "32GB", "assignedDate": "15 Jan 2024", "status": "Active"},
             {"id": 3, "employeeName": "Jane Smith", "serialNumber": "LP-2024-003", "model": "Lenovo ThinkPad X1", "ram": "16GB", "assignedDate": "20 Jan 2024", "status": "Active"},
             {"id": 4, "employeeName": "Mike Johnson", "serialNumber": "LP-2024-004", "model": "MacBook Pro 14\"", "ram": "32GB", "assignedDate": "25 Jan 2024", "status": "Active"},
-        ]
-        await db.assets.insert_many(sample_assets)
-        logger.info("Seeded sample assets")
+        ])
 
-    # Write test credentials
-    creds_path = Path("/app/memory/test_credentials.md")
-    creds_path.parent.mkdir(parents=True, exist_ok=True)
-    creds_path.write_text(
-        "# Test Credentials\n\n"
-        "## Users\n"
-        "| Role | Email | Password |\n"
-        "|------|-------|----------|\n"
-        "| Admin | admin@company.com | admin123 |\n"
-        "| Manager | manager@company.com | manager123 |\n"
-        "| Employee | employee@company.com | employee123 |\n\n"
-        "## Auth Endpoints\n"
-        "- POST /api/auth/login\n"
-        "- POST /api/auth/register\n"
-        "- POST /api/auth/logout\n"
-        "- GET /api/auth/me\n"
-        "- POST /api/auth/refresh\n\n"
-        "## Protected Endpoints\n"
-        "- GET /api/users (admin only)\n"
-        "- PUT /api/users/{id}/role (admin only)\n"
-        "- DELETE /api/users/{id} (admin only)\n"
-        "- GET /api/tickets (all - employee sees own only)\n"
-        "- POST /api/tickets (all)\n"
-        "- PUT /api/tickets/{id} (admin, manager)\n"
-        "- GET /api/assets (all - read)\n"
-        "- POST /api/assets (admin only)\n"
-        "- PUT /api/assets/{id} (admin only)\n"
-        "- DELETE /api/assets/{id} (admin only)\n"
-        "- GET /api/stats (all)\n"
-    )
-    logger.info("Wrote test credentials to /app/memory/test_credentials.md")
+    Path("/app/memory").mkdir(parents=True, exist_ok=True)
+    Path("/app/memory/test_credentials.md").write_text("# Test Credentials\n\n| Role | Email | Password |\n|------|-------|----------|\n| Admin | admin@company.com | admin123 |\n| Manager | manager@company.com | manager123 |\n| Employee | employee@company.com | employee123 |\n")
+    logger.info("Seed complete")
 
 @app.on_event("startup")
 async def startup():
