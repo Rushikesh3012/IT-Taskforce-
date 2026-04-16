@@ -128,6 +128,7 @@ class TicketCreate(BaseModel):
     category: str
     priority: str
     description: str
+    sla_hours: Optional[int] = None
 
 class TicketUpdate(BaseModel):
     status: Optional[str] = None
@@ -410,6 +411,10 @@ async def get_tickets(user: dict = Depends(get_current_user)):
 @api_router.post("/tickets", status_code=201)
 async def create_ticket(req: TicketCreate, user: dict = Depends(get_current_user)):
     count = await db.tickets.count_documents({})
+    # SLA based on priority
+    sla_map = {"high": 4, "medium": 8, "low": 24}
+    sla_hours = req.sla_hours or sla_map.get(req.priority, 8)
+    now = datetime.now(timezone.utc)
     ticket = {
         "ticket_id": f"TKT-{str(count + 1).zfill(3)}",
         "employee": req.employee,
@@ -417,10 +422,12 @@ async def create_ticket(req: TicketCreate, user: dict = Depends(get_current_user
         "status": "open",
         "priority": req.priority,
         "description": req.description,
-        "date": datetime.now(timezone.utc).strftime("%d %b %Y"),
+        "date": now.strftime("%d %b %Y"),
         "created_by": user["_id"],
         "created_by_name": user["name"],
-        "created_at": datetime.now(timezone.utc).isoformat()
+        "created_at": now.isoformat(),
+        "sla_hours": sla_hours,
+        "sla_deadline": (now + timedelta(hours=sla_hours)).isoformat()
     }
     await db.tickets.insert_one(ticket)
     ticket.pop("_id", None)
